@@ -21,10 +21,14 @@
 
 #include <cstdint>
 #include <ios>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include <TFile.h>
 #include <TTree.h>
+
+#include "TruthPerigee.hpp"
 
 namespace ActsExamples {
 
@@ -118,6 +122,20 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
                                        const SimParticleContainer& particles) {
   // ensure exclusive access to tree/file while writing
   std::lock_guard<std::mutex> lock(m_writeMutex);
+
+  // With solenoidPerigee, the propagation to the perigee takes the field from
+  // the constant regions of the solenoid and stops early outside. If the field
+  // is another one, the provider is used everywhere.
+  std::shared_ptr<const Acts::MagneticFieldProvider> field = m_cfg.bField;
+  bool useRegions = false;
+  if (m_cfg.writeHelixParameters && m_cfg.solenoidPerigee && field != nullptr) {
+    auto regions = std::make_shared<const detail::SolenoidRegionField>(
+        m_cfg.bField, ctx.magFieldContext);
+    useRegions = regions->valid();
+    if (useRegions) {
+      field = std::move(regions);
+    }
+  }
 
   m_eventId = ctx.eventNumber;
   for (const auto& particle : particles) {
@@ -241,9 +259,9 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
     // Build a propagator and propagate the *truth parameters* to the
     // perigee Stepper + propagator
     using Stepper = Acts::SympyStepper;
-    Stepper stepper(m_cfg.bField);
+    Stepper stepper(field);
     using PropagatorT = Acts::Propagator<Stepper>;
-    auto propagator = std::make_shared<PropagatorT>(stepper);
+    PropagatorT propagator(stepper);
 
     Acts::BoundTrackParameters startParams =
         Acts::BoundTrackParameters::createCurvilinear(
@@ -259,8 +277,13 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
         Acts::Direction::fromScalarZeroAsPositive(intersection.pathLength());
 
     // Do the propagation to the perigee surface
-    auto propRes = propagator->propagate(startParams, *pSurface, pOptions);
-    if (!propRes.ok() || !propRes->endParameters.has_value()) {
+    const auto perigee = m_cfg.solenoidPerigee
+                             ? detail::propagateToPerigee(
+                                   propagator, stepper, startParams, *pSurface,
+                                   m_cfg.referencePoint, pOptions, useRegions)
+                             : detail::toPerigeeResult(propagator.propagate(
+                                   startParams, *pSurface, pOptions));
+    if (!perigee.has_value()) {
       ACTS_ERROR("Propagation to perigee surface failed.");
       m_perigeePhi.push_back(NaNfloat);
       m_perigeeTheta.push_back(NaNfloat);
@@ -275,42 +298,29 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
       m_perigeePt.push_back(NaNfloat);
       continue;
     }
-    const Acts::BoundTrackParameters& atPerigee = *propRes->endParameters;
-
-    // By construction, atPerigee is *bound on the perigee surface*.
-    // Its parameter vector is [loc0, loc1, phi, theta, q/p, t]
-    const auto& perigee_pars = atPerigee.parameters();
-
-    const auto perigeeD0 = perigee_pars[Acts::BoundIndices::eBoundLoc0];
-    const auto perigeeZ0 = perigee_pars[Acts::BoundIndices::eBoundLoc1];
 
     // truth phi;theta;q/p *at the perigee*,
-    const auto perigeePhi = perigee_pars[Acts::BoundIndices::eBoundPhi];
-    const auto perigeeTheta = perigee_pars[Acts::BoundIndices::eBoundTheta];
-    const auto perigeeQop = perigee_pars[Acts::BoundIndices::eBoundQOverP];
-
-    m_perigeePhi.push_back(Acts::clampValue<float>(perigeePhi));
-    m_perigeeTheta.push_back(Acts::clampValue<float>(perigeeTheta));
+    m_perigeePhi.push_back(Acts::clampValue<float>(perigee->phi));
+    m_perigeeTheta.push_back(Acts::clampValue<float>(perigee->theta));
     m_perigeeQop.push_back(Acts::clampValue<float>(
-        perigeeQop * Acts::UnitConstants::GeV / Acts::UnitConstants::e));
+        perigee->qOverP * Acts::UnitConstants::GeV / Acts::UnitConstants::e));
     // update p, px, py, pz, eta, pt
-    const auto perigeeP =
-        atPerigee.absoluteMomentum() / Acts::UnitConstants::GeV;
+    const auto perigeeP = perigee->absoluteMomentum / Acts::UnitConstants::GeV;
     m_perigeeP.push_back(Acts::clampValue<float>(perigeeP));
-    const auto dir = atPerigee.direction();
+    const Acts::Vector3& dir = perigee->direction;
     m_perigeePx.push_back(Acts::clampValue<float>(perigeeP * dir.x()));
     m_perigeePy.push_back(Acts::clampValue<float>(perigeeP * dir.y()));
     m_perigeePz.push_back(Acts::clampValue<float>(perigeeP * dir.z()));
-    m_perigeeEta.push_back(Acts::clampValue<float>(
-        Acts::VectorHelpers::eta(atPerigee.direction())));
-    m_perigeePt.push_back(Acts::clampValue<float>(
-        perigeeP * Acts::VectorHelpers::perp(atPerigee.direction())));
+    m_perigeeEta.push_back(
+        Acts::clampValue<float>(Acts::VectorHelpers::eta(dir)));
+    m_perigeePt.push_back(
+        Acts::clampValue<float>(perigeeP * Acts::VectorHelpers::perp(dir)));
 
     // Push the perigee parameters
     m_perigeeD0.push_back(
-        Acts::clampValue<float>(perigeeD0 / Acts::UnitConstants::mm));
+        Acts::clampValue<float>(perigee->d0 / Acts::UnitConstants::mm));
     m_perigeeZ0.push_back(
-        Acts::clampValue<float>(perigeeZ0 / Acts::UnitConstants::mm));
+        Acts::clampValue<float>(perigee->z0 / Acts::UnitConstants::mm));
   }
 
   m_outputTree->Fill();

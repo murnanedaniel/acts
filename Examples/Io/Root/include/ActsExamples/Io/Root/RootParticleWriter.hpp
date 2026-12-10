@@ -51,6 +51,12 @@ class RootParticleWriter final : public WriterT<SimParticleContainer> {
     std::shared_ptr<Acts::MagneticFieldProvider> bField;
     /// Flag to enable writing of helix parameters.
     bool writeHelixParameters = false;
+    /// Use a shorter propagation to the perigee, for a solenoid with the
+    /// dimensions of the OpenDataDetector: a constant field in the bore and in
+    /// the coil, and none outside. A particle that has left the field for good
+    /// is then not followed any further. The field is compared with these
+    /// regions at a set of points only, so don't use this with a field map.
+    bool solenoidPerigee = false;
   };
 
   /// Construct the particle writer.
