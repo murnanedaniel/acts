@@ -123,11 +123,12 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
   // ensure exclusive access to tree/file while writing
   std::lock_guard<std::mutex> lock(m_writeMutex);
 
-  // If the field is that of a solenoid with constant regions, the propagation
-  // to the perigee takes the field from them and stops early outside
+  // With solenoidPerigee, the propagation to the perigee takes the field from
+  // the constant regions of the solenoid and stops early outside. If the field
+  // is another one, the provider is used everywhere.
   std::shared_ptr<const Acts::MagneticFieldProvider> field = m_cfg.bField;
   bool useRegions = false;
-  if (m_cfg.writeHelixParameters && field != nullptr) {
+  if (m_cfg.writeHelixParameters && m_cfg.solenoidPerigee && field != nullptr) {
     auto regions = std::make_shared<const detail::SolenoidRegionField>(
         m_cfg.bField, ctx.magFieldContext);
     useRegions = regions->valid();
@@ -276,9 +277,12 @@ ProcessCode RootParticleWriter::writeT(const AlgorithmContext& ctx,
         Acts::Direction::fromScalarZeroAsPositive(intersection.pathLength());
 
     // Do the propagation to the perigee surface
-    const auto perigee =
-        detail::propagateToPerigee(propagator, stepper, startParams, *pSurface,
-                                   m_cfg.referencePoint, pOptions, useRegions);
+    const auto perigee = m_cfg.solenoidPerigee
+                             ? detail::propagateToPerigee(
+                                   propagator, stepper, startParams, *pSurface,
+                                   m_cfg.referencePoint, pOptions, useRegions)
+                             : detail::toPerigeeResult(propagator.propagate(
+                                   startParams, *pSurface, pOptions));
     if (!perigee.has_value()) {
       ACTS_ERROR("Propagation to perigee surface failed.");
       m_perigeePhi.push_back(NaNfloat);

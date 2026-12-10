@@ -144,6 +144,28 @@ struct PerigeeResult {
   Acts::Vector3 direction = Acts::Vector3::Zero();
 };
 
+inline PerigeeResult toPerigeeResult(const Acts::BoundTrackParameters& end) {
+  PerigeeResult result;
+  result.d0 = end.parameters()[Acts::eBoundLoc0];
+  result.z0 = end.parameters()[Acts::eBoundLoc1];
+  result.phi = end.parameters()[Acts::eBoundPhi];
+  result.theta = end.parameters()[Acts::eBoundTheta];
+  result.qOverP = end.parameters()[Acts::eBoundQOverP];
+  result.absoluteMomentum = end.absoluteMomentum();
+  result.direction = end.direction();
+  return result;
+}
+
+/// Parameters at the perigee from the result of a propagation, if it has any
+template <typename result_t>
+std::optional<PerigeeResult> toPerigeeResult(
+    const Acts::Result<result_t>& propagated) {
+  if (!propagated.ok() || !propagated->endParameters.has_value()) {
+    return std::nullopt;
+  }
+  return toPerigeeResult(*propagated->endParameters);
+}
+
 /// Propagate to the perigee surface: the stepping loop of
 /// Acts::Propagator<SympyStepper, VoidNavigator> with the aborters
 /// SurfaceReached and PathLimitReached, written out for a line along z. The
@@ -229,17 +251,6 @@ std::optional<PerigeeResult> propagateToPerigee(
     return std::nullopt;
   }
 
-  const auto toResult = [](const BoundTrackParameters& end) {
-    PerigeeResult result;
-    result.d0 = end.parameters()[eBoundLoc0];
-    result.z0 = end.parameters()[eBoundLoc1];
-    result.phi = end.parameters()[eBoundPhi];
-    result.theta = end.parameters()[eBoundTheta];
-    result.qOverP = end.parameters()[eBoundQOverP];
-    result.absoluteMomentum = end.absoluteMomentum();
-    result.direction = end.direction();
-    return result;
-  };
   if (stop == Stop::Left) {
     // A particle that starts inside the field has a path limit of half a turn.
     // It ends the propagation before the overflow, and without a result.
@@ -256,16 +267,16 @@ std::optional<PerigeeResult> propagateToPerigee(
     pars[eBoundPhi] = VectorHelpers::phi(dir);
     pars[eBoundTheta] = VectorHelpers::theta(dir);
     pars[eBoundQOverP] = start.qOverP();
-    return toResult(BoundTrackParameters(surface.getSharedPtr(), pars,
-                                         std::nullopt,
-                                         start.particleHypothesis()));
+    return toPerigeeResult(BoundTrackParameters(surface.getSharedPtr(), pars,
+                                                std::nullopt,
+                                                start.particleHypothesis()));
   }
 
   auto bound = stepper.boundState(stepping, surface);
   if (!bound.ok()) {
     return std::nullopt;
   }
-  return toResult(std::get<0>(*bound));
+  return toPerigeeResult(std::get<0>(*bound));
 }
 
 }  // namespace ActsExamples::detail
